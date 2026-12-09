@@ -606,6 +606,14 @@ func (s *server) autoResignOnce() {
 //     所以提醒比自动重签更关键）
 //   - autoSyncHmosOnce  打 tag 后自动拉 HAP → 重签 → 传蒲公英
 func (s *server) startHmosAutoResign() {
+	// 启动后先跑一轮：重启（比如刚部署完或刚配置好 repo）不应该还要等
+	// 10 分钟才第一次检查。用 goroutine 避免拖慢启动。
+	go func() {
+		s.autoResignOnce()
+		s.checkAndNotifyExpiry()
+		s.autoSyncHmosOnce()
+	}()
+
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
