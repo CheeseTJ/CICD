@@ -249,6 +249,10 @@ type hmosUpsertReq struct {
 	KeyAlias    *string `json:"key_alias"`
 	HapFile     *string `json:"hap_file"`
 	AutoResign  *bool   `json:"auto_resign"`
+	// Repo 关联的 GitHub 仓库（owner/name），配合 AutoSyncTag 实现
+	// 「打 tag → 自动拉 HAP 重签 → 传蒲公英」
+	Repo        *string `json:"repo"`
+	AutoSyncTag *bool   `json:"auto_sync_tag"`
 }
 
 // handleHmosUpsert POST /api/hmos
@@ -284,8 +288,15 @@ func (s *server) handleHmosUpsert(w http.ResponseWriter, r *http.Request) {
 	applyStr(&existing.Keystore, req.Keystore)
 	applyStr(&existing.KeyAlias, req.KeyAlias)
 	applyStr(&existing.HapFile, req.HapFile)
+	// repo 不走 normalizeCertPath（它不是本地路径，是 owner/name）
+	if req.Repo != nil {
+		existing.Repo = strings.TrimSpace(*req.Repo)
+	}
 	if req.AutoResign != nil {
 		existing.AutoResign = *req.AutoResign
+	}
+	if req.AutoSyncTag != nil {
+		existing.AutoSyncTag = *req.AutoSyncTag
 	}
 	if existing.BundleName == "" {
 		existing.BundleName = id
@@ -593,6 +604,7 @@ func (s *server) autoResignOnce() {
 //   - autoResignOnce  用现有材料重签 HAP（只能续期，不能换 Profile）
 //   - checkAndNotifyExpiry  发到期提醒邮件（Profile 到期只能人去 AGC 处理，
 //     所以提醒比自动重签更关键）
+//   - autoSyncHmosOnce  打 tag 后自动拉 HAP → 重签 → 传蒲公英
 func (s *server) startHmosAutoResign() {
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
@@ -600,6 +612,7 @@ func (s *server) startHmosAutoResign() {
 		for range ticker.C {
 			s.autoResignOnce()
 			s.checkAndNotifyExpiry()
+			go s.autoSyncHmosOnce()
 		}
 	}()
 }

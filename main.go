@@ -253,6 +253,8 @@ func main() {
 	mux.HandleFunc("/api/hmos/manifest", s.auth.wrap(s.handleHmosManifest))
 	// 自动重签任务状态（上传材料后异步触发，前端轮询这个）
 	mux.HandleFunc("/api/hmos/resign-status", s.auth.wrap(s.handleHmosResignStatus))
+	// 手动触发「打 tag 同步」：拉最新 Release 的 HAP → 重签 → 传蒲公英
+	mux.HandleFunc("/api/hmos/sync", s.auth.wrap(s.handleHmosSync))
 	// 邮件通知：状态查询 / 发测试邮件 / 预览提醒邮件
 	mux.HandleFunc("/api/mail/status", s.auth.wrap(s.handleMailStatus))
 	mux.HandleFunc("/api/mail/test", s.auth.wrap(s.handleMailTest))

@@ -42,6 +42,20 @@ type HmosApp struct {
 	// 重签是幂等的：用新证书再签一次同一份包即可，不会越签越大。
 	HapFile string `json:"hap_file"`
 
+	// Repo 关联的 GitHub 仓库（形如 owner/name）。
+	// 填了以后开启「打 tag 自动同步」：控制台轮询该仓库最新 Release，
+	// 发现 tag 变化就下载其中的 .hap → 用本 App 的证书重签 → 传蒲公英。
+	//
+	// 需要注意：CI 出的 HAP 用的是调试证书，必须重签成 AGC 发布证书
+	// 才能在蒲公英分发，所以这条链路里「重签」不是可选步骤。
+	Repo string `json:"repo"`
+	// AutoSyncTag 是否开启 tag 自动同步
+	AutoSyncTag bool `json:"auto_sync_tag"`
+	// LastSyncedTag 最近一次同步成功的 tag，用于避免重复处理
+	LastSyncedTag string `json:"last_synced_tag"`
+	// LastSyncedAt 最近一次同步时间（UTC RFC3339）
+	LastSyncedAt string `json:"last_synced_at"`
+
 	// 蒲公英
 	PgyerShortcutUrl string `json:"pgyer_shortcut_url"` // 下载页
 	PgyerBuildKey    string `json:"pgyer_build_key"`
