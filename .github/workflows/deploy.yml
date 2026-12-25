@@ -68,6 +68,8 @@ jobs:
           HEALTH_TARGETS=cicd=/api/health,jmreader=https://jm.june-t.top/api/schedule,wordrush=https://eng.june-t.top/api/health,ucenter-worker=https://ucenter.june-t.top/,music-worker=https://valut.june-t.top/,music-api=https://music.june-t.top/health,remind=https://remind.june-t.top/healthz,imgbed=https://imgbed.june-t.top/api/health
           # 本控制台对外地址：用于预判各健康接口是否允许本页跨域读取
           PUBLIC_ORIGIN=https://cicd.taojun.top
+          # 运维脚本监听：扫描宿主机 scripts/ 目录（由 docker-compose 只读挂载到容器）
+          SCRIPTS_DIR=/app/scripts
           # 邮件网关地址与收件人（非敏感，写在这里；令牌走 secret）
           MAIL_API_URL=https://mail.june-t.top/internal/mail/send
           MAIL_TO=2697065512@qq.com
@@ -110,6 +112,26 @@ jobs:
           done
           echo "health check failed"
           exit 1
+
+      # 健康检查只证明进程活着，证明不了「配置真的进了容器」。
+      # 之前的坑：宿主机 ~/code/CICD/.env 是一份陈旧副本，
+      # 手动 docker compose up 用它重建容器后 HEALTH_TARGETS 整项丢失，
+      # 监控页显示「未配置 HEALTH_TARGETS」，但进程健康检查照样通过。
+      # 这里显式核对几个关键变量非空，缺了就让部署失败（触发回滚）。
+      - name: Verify container env
+        run: |
+          missing=()
+          for key in HEALTH_TARGETS PUBLIC_ORIGIN SCRIPTS_DIR MAIL_API_URL; do
+            val=$(sudo docker exec cicd-console sh -c "printf '%s' \"\$$key\"")
+            if [ -z "$val" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "容器缺少环境变量：${missing[*]}"
+            exit 1
+          fi
+          echo "关键环境变量已注入"
 
       - name: Rollback on failure
         if: failure()

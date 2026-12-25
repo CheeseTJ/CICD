@@ -49,6 +49,17 @@ Go 单二进制，前端是它内嵌的一个 `index.html`（零构建、零 nod
 - 针对自托管场景做了取舍：容器虽走 host 网络，探测仍统一走公网域名，顺带验证隧道与
   证书链
 
+### 脚本监听
+- 侧边栏「脚本」视图列出 `SCRIPTS_DIR`（默认 `/home/ubuntu/scripts`）下的一级目录
+- 逐个读取各自最近一次运行日志（`cron.log` / `logs/run-*.log`），展示状态、最近运行时间、
+  结论摘要与日志尾部（`GET /api/scripts`、`/api/scripts/log`）
+- 解析只认**最后一次运行**：历史块里的报错不会污染当前状态；`exit=N` 决定状态，
+  无退出码时按明确错误标记判定
+- 超过 26 小时没运行会标黄并提示「可能 cron 已停」——否则任务停了日志会停在成功那一刻
+- **常驻/容器服务（Mail-api / speak-eval / server-keeper）没有运行日志，只探测可用性**：
+  健康接口 + systemd 单元（cgroup / timer 启用链接），不显示查看日志入口
+- 目录为只读挂载，面板不写、不执行任何脚本
+
 ### 鸿蒙应用（证书到期与重签）
 
 侧边栏「鸿蒙」视图管理 HarmonyOS 应用的签名材料生命周期：
@@ -105,6 +116,7 @@ curl http://localhost:8090/api/health
 | `CLOUDFLARE_API_TOKEN` | Pages 部署记录、Workers 脚本 | `/api/pages` 返回 `configured=false` 并提示 |
 | `CF_ACCOUNT_ID` | 同上 | 同上 |
 | `HEALTH_TARGETS` | 服务健康探测目标 | 监控视图关闭 |
+| `SCRIPTS_DIR` | 运维脚本目录（「脚本」视图） | 脚本视图提示未配置 |
 | `HMOS_SIGN_TOOL` | `hap-sign-tool.jar` 路径 | 鸿蒙重签不可用，倒计时仍显示 |
 | `HMOS_KEYSTORE_PWD` | p12/jks 密码 | 重签报错提示缺密码 |
 | `HMOS_WARN_DAYS` | 剩余多少天标「即将过期」（默认 30） | 用默认值 |
@@ -131,6 +143,7 @@ pgyer.go           蒲公英 API 客户端（APK / HAP 两种 buildType）
 cloudflare.go      Pages / Workers 采集
 platforms.go       平台徽章判定
 monitor.go         服务健康探测
+scripts.go         运维脚本监听（读 scripts/ 日志）
 hmos_cert.go       鸿蒙证书解析（X.509 与 p7b 有效期）
 hmos_resign.go     HAP 重签名（调 hap-sign-tool.jar）
 hmos_store.go      鸿蒙应用清单持久化

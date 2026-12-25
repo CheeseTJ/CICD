@@ -21,9 +21,15 @@ services:
       HMOS_JAVA: /usr/bin/java
       # 证书与 hap 的上传目录（落在持久化卷里，容器重建不丢）
       HMOS_UPLOAD_DIR: /app/data/hmos
-    ports:
-      # 只绑回环，公网入口统一走 cloudflared 隧道
-      - "127.0.0.1:8090:8090"
+      # 只绑回环：host 网络下程序若监听 0.0.0.0 会直接暴露公网，
+      # 故由程序自己限定监听地址（见 main.go 的 BIND_HOST）。
+      BIND_HOST: 127.0.0.1
+      # 宿主机 systemd 状态（只读挂载，供「脚本」视图探测常驻服务）
+      CGROUP_ROOT: /hostcgroup
+    # 走 host 网络：容器要探测同在宿主机的服务（speak-eval 只绑 127.0.0.1:8100、
+    # Mail-api 监听 127.0.0.1:8095），bridge 网络到不了宿主机的 127.0.0.1。
+    # 公网入口仍统一走 cloudflared 隧道（转发 localhost:8090）。
+    network_mode: host
     volumes:
       # 用命名卷而非绑定挂载：自动部署会在 runner 工作区重建容器，
       # 绑定挂载会跟着切换到空的 ./data，命名卷则跨工作区保持状态
@@ -35,6 +41,18 @@ services:
       # 目录不存在时 docker 会自动建空目录，此时 HMOS_SIGN_TOOL 指向的文件缺失，
       # 重签会明确报「找不到签名工具」而不是崩掉。
       - ${HMOS_HOST_HMOS_DIR:-/home/ubuntu/server/secrets/cicd/hmos}:/app/hmos:ro
+
+      # ---- 运维脚本（「脚本」视图）----
+      # 只读挂载宿主机 scripts/ 目录：面板只读取各脚本的日志与 README，
+      # 不写、不执行。路径可用 SCRIPTS_HOST_DIR 覆盖。
+      - ${SCRIPTS_HOST_DIR:-/home/ubuntu/scripts}:/app/scripts:ro
+
+      # ---- 宿主机 systemd 运行态（只读）----
+      # 「脚本」视图用它探测常驻服务（cpu-limit / memory-limit / speak-eval 等）：
+      # 读 cgroup.events 的 populated 判定进程是否活着，读 timers.target.wants
+      # 判定定时器是否启用。只读挂载，面板不写不执行。
+      - /sys/fs/cgroup/system.slice:/hostcgroup:ro
+      - /etc/systemd/system/timers.target.wants:/hostsystemd-wants:ro
 
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/health"]

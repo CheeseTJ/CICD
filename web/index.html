@@ -777,6 +777,13 @@
       font-size: 12.5px; line-height: 1.7; color: var(--text);
       word-break: break-all; white-space: pre-wrap;
     }
+    /* 日志弹窗：等宽字体 + 不拆英文单词，长路径才让折行 */
+    .detail-body.log-view {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px; line-height: 1.6;
+      word-break: normal; overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
 
     /* ---------- 设置 ---------- */
     .panel {
@@ -945,6 +952,10 @@
           <span class="nav-icon" data-icon="activity"></span>
           <span class="nav-label">监控</span>
         </button>
+        <button class="nav-item" data-view="scripts">
+          <span class="nav-icon" data-icon="terminal"></span>
+          <span class="nav-label">脚本</span>
+        </button>
         <button class="nav-item" data-view="settings">
           <span class="nav-icon" data-icon="gear"></span>
           <span class="nav-label">设置</span>
@@ -1072,6 +1083,31 @@
           <div class="empty" id="monitorEmpty" style="display:none"></div>
         </section>
 
+        <section class="view" id="view-scripts">
+          <div class="page-head">
+            <div>
+              <h1>脚本</h1>
+              <p>服务器 ~/scripts 下的运维脚本，读取各自最近一次运行日志（SCRIPTS_DIR 配置）</p>
+            </div>
+            <div class="live-note" id="scriptsLive"></div>
+          </div>
+
+          <div class="stats" id="scriptsStats"></div>
+
+          <div class="section-head">
+            <div>
+              <h2>脚本列表</h2>
+              <p class="sub" id="scriptsCount"></p>
+            </div>
+            <div class="section-tools">
+              <div class="pills" id="scriptsPills"></div>
+            </div>
+          </div>
+
+          <div class="grid" id="scriptsGrid"></div>
+          <div class="empty" id="scriptsEmpty" style="display:none"></div>
+        </section>
+
         <section class="view" id="view-settings">
           <div class="page-head">
             <div>
@@ -1119,6 +1155,9 @@
     </button>
     <button class="tab" data-view="monitor">
       <span data-icon="activity" data-size="21"></span><span>监控</span>
+    </button>
+    <button class="tab" data-view="scripts">
+      <span data-icon="terminal" data-size="21"></span><span>脚本</span>
     </button>
     <button class="tab" data-view="settings">
       <span data-icon="gear" data-size="21"></span><span>设置</span>
@@ -1187,6 +1226,7 @@
       play: '<circle cx="12" cy="12" r="9"/><path d="m10 8.5 6 3.5-6 3.5z"/>',
       activity: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
       zap: '<path d="M13 3 5 13.5h5.5L11 21l8-10.5h-5.5z"/>',
+      terminal: '<path d="m5 7 5 5-5 5"/><path d="M12.5 17H19"/>',
       trash: '<path d="M4 7h16"/><path d="M9.5 7V4.8h5V7"/><path d="m6.5 7 1 13h9l1-13"/>',
       alert: '<path d="M12 4 2.6 20h18.8z"/><path d="M12 10v4"/><path d="M12 17.2v.1"/>',
       download: '<path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/>'
@@ -1219,6 +1259,12 @@
     let monitorTimer = null;   // 监控视图可见时的探测定时器
     let monitorBusy = false;   // 正在拉取目标清单
     let probeBusy = false;     // 正在探测（避免重复点击并发探测）
+    let scripts = [];
+    let scriptsConfigured = false;
+    let scriptsWarning = '';
+    let scriptsFilter = 'all';
+    let scriptsLoaded = false;
+    let scriptsBusy = false;
 
     /* ---------- 基础工具 ---------- */
     function svg(name, size) {
@@ -1479,9 +1525,11 @@
     }
 
     /* ---------- 弹窗 / 菜单 ---------- */
-    function openDetail(title, text) {
+    function openDetail(title, text, logView) {
       document.getElementById('detailTitle').textContent = title;
-      document.getElementById('detailBody').textContent = text;
+      const body = document.getElementById('detailBody');
+      body.textContent = text;
+      body.classList.toggle('log-view', !!logView);
       document.getElementById('detailMask').classList.add('show');
     }
 
@@ -2521,6 +2569,234 @@
         startMonitorPolling();
       }
     });
+
+    /* ---------- 渲染：运维脚本（读取 ~/scripts 各目录的运行日志） ---------- */
+    function scriptStateOf(sc) {
+      switch (sc.state) {
+        case 'ok': return { cls: 'ok', text: '正常', icon: 'check' };
+        case 'warn': return { cls: 'warn', text: '注意', icon: 'alert' };
+        case 'fail': return { cls: 'bad', text: '异常', icon: 'close' };
+        default: return { cls: 'off', text: '未知', icon: 'clock' };
+      }
+    }
+
+    function scriptKindLabel(kind) {
+      switch (kind) {
+        case 'watch': return '定时监听';
+        case 'monitor': return '定时监控';
+        case 'service': return '常驻服务';
+        case 'docker': return '容器服务';
+        default: return '脚本';
+      }
+    }
+
+    function renderScriptsStats(list) {
+      renderStatCards('scriptsStats', [
+        { label: '脚本', value: list.length, icon: 'terminal' },
+        { label: '正常', value: list.filter(s => s.state === 'ok').length, icon: 'check' },
+        { label: '异常', value: list.filter(s => s.state === 'fail' || s.state === 'warn').length, icon: 'alert' },
+        { label: '未运行 / 无日志', value: list.filter(s => s.state === 'unknown').length, icon: 'clock', webOnly: true }
+      ]);
+    }
+
+    function renderScriptsPills() {
+      const defs = [['all', '全部'], ['ok', '正常'], ['fail', '异常 / 注意'], ['unknown', '未知']];
+      const box = document.getElementById('scriptsPills');
+      box.innerHTML = '';
+      defs.forEach(([key, label]) => {
+        const b = el('button', 'pill' + (scriptsFilter === key ? ' active' : ''), label);
+        b.onclick = () => { scriptsFilter = key; renderScriptsPills(); renderScripts(); };
+        box.appendChild(b);
+      });
+    }
+
+    // 查看日志：弹窗展示最近 N 行（等宽字体，保留原样）
+    async function showScriptLog(name) {
+      try {
+        const data = await api('/api/scripts/log?name=' + encodeURIComponent(name) + '&lines=120');
+        const lines = data.lines || [];
+        openDetail('脚本日志 · ' + name,
+          (data.log_file ? '# ' + data.log_file + '\n\n' : '') +
+          (lines.length ? lines.join('\n') : '（日志为空）'), true);
+      } catch (e) {
+        openDetail('脚本日志 · ' + name, '读取失败：' + e.message, true);
+      }
+    }
+
+    function renderScriptCard(sc) {
+      const card = el('div', 'card');
+
+      const top = el('div', 'card-top');
+      const st = tileStyle(sc.name, sc.kind === 'service' ? 'cpu' : 'terminal');
+      const tile = el('div', 'tile');
+      tile.style.background = st.background;
+      tile.innerHTML = svg(st.icon, 22);
+      top.appendChild(tile);
+
+      const title = el('div', 'card-title');
+      title.appendChild(el('div', 'card-name', sc.name));
+      title.appendChild(el('div', 'card-desc', sc.description || scriptKindLabel(sc.kind)));
+      top.appendChild(title);
+
+      const moreBtn = el('button', 'icon-btn');
+      moreBtn.innerHTML = svg('dots', 18);
+      moreBtn.title = '更多操作';
+      moreBtn.onclick = e => {
+        e.stopPropagation();
+        const items = [];
+        // 没有日志的服务只探测可用性，不提供日志入口
+        if (sc.log_file) {
+          items.push({ icon: 'terminal', label: '查看日志', onClick: () => showScriptLog(sc.name) });
+        }
+        items.push({ icon: 'refresh', label: '刷新状态', onClick: () => loadScripts(true) });
+        openMenu(moreBtn, items);
+      };
+      top.appendChild(moreBtn);
+      card.appendChild(top);
+
+      const ss = scriptStateOf(sc);
+      const status = el('span', 'status ' + ss.cls);
+      status.appendChild(el('span', 'dot'));
+      status.appendChild(document.createTextNode(ss.text));
+      card.appendChild(status);
+
+      // 常驻/容器服务：展示探测明细（systemd 单元状态、健康接口返回码）。
+      // 此时 summary 就是 probe_detail[0]，不再重复渲染。
+      if (sc.probe_detail && sc.probe_detail.length) {
+        const probe = el('div', 'commit');
+        probe.style.whiteSpace = 'normal';
+        probe.title = sc.probe_detail.join('\n');
+        sc.probe_detail.forEach((line, i) => {
+          if (i) probe.appendChild(document.createElement('br'));
+          probe.appendChild(document.createTextNode(line));
+        });
+        card.appendChild(probe);
+      } else if (sc.summary) {
+        const sum = el('div', 'commit', sc.summary);
+        sum.title = sc.summary;
+        sum.style.whiteSpace = 'normal';
+        card.appendChild(sum);
+      }
+      if (sc.warning) {
+        const warn = el('div', 'wf-names', sc.warning);
+        warn.title = sc.warning;
+        if (sc.stale) warn.style.color = 'var(--orange)';
+        card.appendChild(warn);
+      }
+
+      const metrics = el('div', 'mon-metrics');
+      if (sc.log_file) {
+        const runMetric = el('span', 'mon-metric');
+        runMetric.appendChild(document.createTextNode('最近运行 '));
+        runMetric.appendChild(el('b', '', sc.last_run_at ? relTime(sc.last_run_at_unix) : '—'));
+        metrics.appendChild(runMetric);
+      }
+      const kindMetric = el('span', 'mon-metric');
+      kindMetric.appendChild(document.createTextNode('类型 '));
+      kindMetric.appendChild(el('b', '', scriptKindLabel(sc.kind)));
+      metrics.appendChild(kindMetric);
+      card.appendChild(metrics);
+
+      if (sc.log_file) {
+        const time = el('div', 'time');
+        time.innerHTML = svg('clock', 14);
+        time.appendChild(document.createTextNode(
+          sc.last_run_at ? sc.last_run_at : '尚无运行记录'));
+        time.title = sc.last_run_at || '尚无运行记录';
+        card.appendChild(time);
+      } else if (sc.probe_detail && sc.probe_detail.length) {
+        const time = el('div', 'time');
+        time.innerHTML = svg('activity', 14);
+        time.appendChild(document.createTextNode('探测于当前页面加载时'));
+        time.title = '常驻服务：每次打开本页实时探测（systemd / 健康接口）';
+        card.appendChild(time);
+      }
+
+      const foot = el('div', 'card-foot');
+      const wf = el('div', 'wf-names', sc.log_file ? '日志：' + sc.log_file : '可用性探测');
+      wf.title = sc.log_file || '该服务没有运行日志，仅探测是否可用（对应 systemd 单元 / 健康接口）';
+      foot.appendChild(wf);
+      // 有日志才给「查看日志」按钮；没有日志的服务只显示可用性结果
+      if (sc.log_file) {
+        const right = el('div', 'foot-right');
+        const btn = el('button', 'btn');
+        btn.innerHTML = svg('terminal', 16);
+        btn.appendChild(el('span', '', '查看日志'));
+        btn.title = '查看运行日志尾部';
+        btn.onclick = () => showScriptLog(sc.name);
+        right.appendChild(btn);
+        foot.appendChild(right);
+      }
+      card.appendChild(foot);
+
+      addCollapse(card, (sc.last_run_at || '可用性探测') + ' · ' + (ss.text || ''));
+      return card;
+    }
+
+    function renderScripts() {
+      const list0 = scripts || [];
+      renderScriptsStats(list0);
+
+      let list = list0.slice();
+      if (keyword) {
+        const k = keyword.toLowerCase();
+        list = list.filter(s =>
+          s.name.toLowerCase().includes(k) ||
+          (s.description || '').toLowerCase().includes(k) ||
+          (s.summary || '').toLowerCase().includes(k));
+      }
+      if (scriptsFilter === 'ok') list = list.filter(s => s.state === 'ok');
+      else if (scriptsFilter === 'fail') list = list.filter(s => s.state === 'fail' || s.state === 'warn');
+      else if (scriptsFilter === 'unknown') list = list.filter(s => s.state === 'unknown');
+
+      document.getElementById('scriptsCount').textContent = scriptsConfigured
+        ? '共 ' + list0.length + ' 个脚本（读取各自最近的运行日志）'
+        : (scriptsWarning || '未配置 SCRIPTS_DIR');
+
+      const live = document.getElementById('scriptsLive');
+      live.innerHTML = '';
+      if (scriptsConfigured) {
+        live.appendChild(el('span', 'live-dot'));
+        live.appendChild(document.createTextNode('进入本页时读取一次'));
+        live.title = '每次进入或点刷新时重新读取 ~/scripts 下的日志，不做轮询';
+      }
+
+      const grid = document.getElementById('scriptsGrid');
+      grid.innerHTML = '';
+      list.forEach(sc => grid.appendChild(renderScriptCard(sc)));
+
+      const empty = document.getElementById('scriptsEmpty');
+      if (list.length) {
+        empty.style.display = 'none';
+      } else {
+        empty.style.display = 'block';
+        empty.innerHTML = '';
+        const icon = el('div', 'empty-icon');
+        icon.innerHTML = svg('terminal', 48);
+        empty.appendChild(icon);
+        empty.appendChild(el('div', '', scriptsConfigured ? '没有符合条件的脚本' : '未配置 SCRIPTS_DIR，无法读取脚本状态'));
+      }
+    }
+
+    async function loadScripts(force) {
+      if (scriptsBusy) return;
+      if (scriptsLoaded && !force) return;
+      scriptsBusy = true;
+      try {
+        const data = await api('/api/scripts');
+        scriptsConfigured = !!data.configured;
+        scriptsWarning = data.warning || '';
+        scripts = data.scripts || [];
+        scriptsLoaded = true;
+        renderScripts();
+      } catch (e) {
+        const banner = document.getElementById('banner');
+        banner.textContent = '加载脚本状态失败：' + e.message;
+        banner.classList.add('show');
+      } finally {
+        scriptsBusy = false;
+      }
+    }
 
     /* ---------- 渲染：前端站点（Cloudflare Pages） ---------- */
     function pagesStatusOf(p) {      const l = p.latest;
@@ -3780,6 +4056,7 @@
       if (activeView === 'deployments') renderDeployments();
       else if (activeView === 'frontends') renderPages();
       else if (activeView === 'monitor') renderMonitor();
+      else if (activeView === 'scripts') renderScripts();
       else render();
     });
     setupSortButton('sortBtn',
@@ -3794,6 +4071,7 @@
       if (activeView === 'deployments') return loadDeployments(true);
       if (activeView === 'frontends') return loadPages(true);
       if (activeView === 'monitor') { monitorLoaded = false; return loadMonitor(); }
+      if (activeView === 'scripts') return loadScripts(true);
       // 应用页有两份数据源，都要刷
       loadHmos(true);
       return loadRepos();
@@ -3865,6 +4143,7 @@
       if (name === 'frontends') loadPages();
       if (name === 'monitor') { loadMonitor(); startMonitorPolling(); }
       else stopMonitorPolling();
+      if (name === 'scripts') loadScripts();
       if (name === 'apps') {
         loadDeployments(); // 应用卡片上合并展示构建信息，需要部署数据
         loadHmos();        // 鸿蒙应用与 Android 应用共用同一个列表
@@ -3914,6 +4193,7 @@
       loadHmos();      // 鸿蒙应用混在应用列表里，必须一起拉
       loadDeployments();
       loadPages();
+      loadScripts();   // 仅读本地文件，代价低，首屏可预加载
       // 监控不在这里预加载：探测在浏览器端，不该在用户还没打开监控页时就发请求
     }
 
@@ -3923,6 +4203,7 @@
       renderDeployPills();
       renderPagesPills();
       renderMonitorPills();
+      renderScriptsPills();
       // 幕布全程盖住页面：先拿到 /api/health 判定鉴权，揭幕时用户看到的
       // 直接是登录页或就绪的控制台，而不是先闪一下半成品页面
       await loadHealth();
@@ -3935,7 +4216,7 @@
       // 「重新登录」却能看到 —— 两个入口拉的数据集不一致，非常难排查。
       await Promise.race([
         Promise.allSettled([
-          loadRepos(), loadHmos(), loadDeployments(), loadPages(),
+          loadRepos(), loadHmos(), loadDeployments(), loadPages(), loadScripts(),
         ]),
         sleep(3500)  // 兜底：数据再慢也不能把用户晾在幕布后
       ]);

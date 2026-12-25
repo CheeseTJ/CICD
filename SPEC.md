@@ -207,3 +207,63 @@
 - **仅在本页可见时探测**：进入视图立即探一轮，之后每 15 秒；切走视图、切到后台标签
   或关闭页面立即停止 `setInterval`，不产生任何请求
 - 单卡「探测」与刷新按钮可手动立即探测
+
+## 15. 脚本监听（运维脚本视图）
+
+侧边栏新增「脚本」视图，把 `SCRIPTS_DIR`（默认 `/home/ubuntu/scripts`）下的运维脚本
+纳入同一面板管理。
+
+### 数据来源
+
+脚本各自在写日志（cron 的 `cron.log`、`run.sh` 的 `logs/run-YYYYMMDD.log`），
+面板**直接读这些文件**，不改脚本、不加接口：
+
+| 目录 | 日志 | 调度 |
+|---|---|---|
+| `qyx-monitor` | `cron.log` | cron 每小时 |
+| `DividendWatch` | `logs/run-*.log` | cron 工作日 01:00 UTC |
+| `SZBaozuWatch` | `logs/run-*.log` | cron 每天 02:00 UTC |
+
+常驻/容器服务（`Mail-api`、`speak-eval`、`server-keeper`）没有逐行运行日志，
+**不解析日志、只探测可用性**：
+
+| 服务 | 探测方式 |
+|---|---|
+| `Mail-api` | `GET /internal/mail/health`（带网关 token，401/403 视为在线但需鉴权） |
+| `speak-eval` | systemd 单元 `speak-eval.service` 的 cgroup + `127.0.0.1:8100/health` |
+| `server-keeper` | systemd 单元 `cpu-limit.service` / `memory-limit.service` 的 cgroup |
+
+探测配置在 `scripts.go` 的 `serviceProbes`。cgroup 路径由 `CGROUP_ROOT` 指定
+（容器内只读挂载宿主机的 `/sys/fs/cgroup/system.slice`），timer 则看
+`SYSTEMD_WANTS_DIR`（默认 `/hostsystemd-wants`）下有没有启用链接。
+
+### 接口
+
+- `GET /api/scripts`（需登录）：返回 `configured` / `root` / `scripts[]`
+  - 每项：`name` / `kind`(watch/monitor/service/docker) / `description` / `state`
+    (ok/warn/fail/unknown) / `last_run_at` / `last_run_at_unix` / `summary`
+    / `log_file` / `log_size` / `stale` / `warning`
+  - 探测型服务另有 `probe` 与 `probe_detail[]`（每个 systemd 单元 / 健康接口一行）
+- `GET /api/scripts/log?name=xxx&lines=N`（需登录）：返回日志尾部（默认 60 行，上限 500）
+  - `name` 只允许一级目录名，拒绝 `/`、`..` 与前导 `.`
+
+### 状态判定
+
+- `run.sh` 风格：只取最后一个 `===== 时间 =====` 块，按块末 `exit=N` 判定
+  （0=ok，2=warn，其它=fail）
+- 逐行 cron 日志：只取最后一个时间戳对应的那一段（无 `=====` 分隔符）
+- 没有退出码时按明确错误标记（`[error]` / `[run error]` / `Traceback`）判定，
+  带 `[retry]` 前缀的行忽略；默认 ok
+- `exit=2`（脚本约定的「部分失败」）展示为「注意」而非「异常」
+- 最近一次运行距今 > 26 小时：`stale=true`，`ok` 降级为 `warn` 并提示「可能 cron 已停」
+- 探测型服务（`serviceProbes` 里登记的）：有任一 systemd 单元 inactive 或健康接口非 2xx
+  → fail；任一 ok → ok；全都探不到（如未挂 cgroup）→ unknown 并给出原因
+
+### 前端行为
+
+- 侧栏与移动端 Tab 新增「脚本」，卡片展示状态徽标、摘要、最近运行时间、类型与日志入口
+- 统计卡：脚本数 / 正常 / 异常 / 未知
+- 筛选 pills：全部 / 正常 / 异常·注意 / 未知；支持搜索
+- 「查看日志」弹窗展示最近 120 行（等宽、保留原样）；**没有日志的探测型服务
+  不显示查看日志按钮与菜单项**，只展示可用性结果（`probe_detail` 多行）
+- 进入视图时读取一次，不做轮询；刷新按钮可强制重读

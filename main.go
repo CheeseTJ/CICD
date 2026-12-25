@@ -240,6 +240,9 @@ func main() {
 	mux.HandleFunc("/api/repos/sync", s.auth.wrap(s.handleSync))
 	mux.HandleFunc("/api/repos/sync/progress", s.auth.wrap(s.handleSyncProgress))
 	mux.HandleFunc("/api/monitor", s.auth.wrap(s.handleMonitor))
+	// 运维脚本监听：扫描 scripts/ 目录下各脚本的最近运行日志
+	mux.HandleFunc("/api/scripts", s.auth.wrap(s.handleScripts))
+	mux.HandleFunc("/api/scripts/log", s.auth.wrap(s.handleScriptLog))
 	// 鸿蒙应用：证书到期监控 / 重签 / 上传蒲公英
 	mux.HandleFunc("/api/hmos", s.auth.wrap(s.handleHmosList))
 	mux.HandleFunc("/api/hmos/save", s.auth.wrap(s.handleHmosUpsert))
@@ -273,6 +276,12 @@ func main() {
 	}
 
 	addr := ":" + cfg.Port
+	// host 网络下：不配 BIND_HOST 时程序监听 0.0.0.0 会直接暴露公网，
+	// 之前靠 compose 的 127.0.0.1:port:port 端口映射只绑回环。
+	// 容器改 host 网络后由 BIND_HOST 收口（默认本地开发仍监听全部地址）。
+	if host := strings.TrimSpace(os.Getenv("BIND_HOST")); host != "" {
+		addr = host + ":" + cfg.Port
+	}
 	if cfg.Auth.enabled() {
 		if len(cfg.Auth.AllowedEmails) > 0 {
 			log.Printf("已启用用户中心登录（%s，app=%s，仅管理员可访问，邮箱白名单 %d 个）",
@@ -344,6 +353,7 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	out["cf_pages_projects"] = strings.Join(s.cfg.CFProjects, ",")
 	out["monitor_targets"] = len(s.cfg.HealthTargets)
 	out["monitor_mode"] = "client-side"
+	out["scripts_dir"] = scriptsRoot()
 	// 鸿蒙重签相关：只报「是否可用」，不泄露路径细节
 	out["hmos_sign_tool"] = s.cfg.HmosSignTool != ""
 	out["hmos_warn_days"] = s.cfg.HmosWarnDays
